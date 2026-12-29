@@ -250,9 +250,17 @@ def _tex_config(game_code):
     return cfg
 
 
+def _mat_data(obj):
+    t = obj.get("~TYPE")
+    if t == "RE_MDF_MATERIAL":
+        return getattr(obj, "re_mdf_material", None)
+    if t == "MHW_MRL3_MATERIAL":
+        return getattr(obj, "mhw_mrl3_material", None)
+    return None
+
+
 def _mdf_materials(col):
-    return [o for o in col.objects
-            if o.get("~TYPE") == "RE_MDF_MATERIAL" and getattr(o, 're_mdf_material', None)]
+    return [o for o in col.objects if _mat_data(o) is not None]
 
 
 def _mesh_objects(col):
@@ -325,13 +333,21 @@ def texture_problems(bindings, cfg, natives_root):
            'unreadable': {}, 'empty': [], 'size': {}, 'kind': {}, 'info': {},
            'other': {}, 'disk': {}}
     for part, obj in bindings:
-        md = obj.re_mdf_material
-        for b in md.textureBindingList_items:
-            path = pc.normalize_tex_path(b.path)
+        md = _mat_data(obj)
+        if md is None:
+            continue
+        if hasattr(md, "textureBindingList_items"):
+            tex_items = [(b.path, b.textureType) for b in md.textureBindingList_items]
+        elif hasattr(md, "mapList_items"):
+            tex_items = [(b.value, b.name) for b in md.mapList_items]
+        else:
+            tex_items = []
+        for raw_path, tex_type in tex_items:
+            path = pc.normalize_tex_path(raw_path)
             verdict = pc.classify_tex_binding(path, vanilla, exists)
-            user = (part, obj, b.textureType)
+            user = (part, obj, tex_type)
             if verdict == pc.TEX_EMPTY:
-                res['empty'].append((part, obj, md.materialName, b.textureType))
+                res['empty'].append((part, obj, md.materialName, tex_type))
             elif verdict == pc.TEX_MISSING:
                 others = tex_repair.other_versions(disk(path), version)
                 if others:
@@ -711,10 +727,10 @@ def material_matching(materials, meshes):
     material, and a pair whose names match once legalised is left to the
     illegal-name group, whose fix resolves it.
     """
-    mat_names = [o.re_mdf_material.materialName for o in materials]
+    mat_names = [_mat_data(o).materialName for o in materials]
     mat_by_name = {}
     for o in materials:
-        mat_by_name.setdefault(o.re_mdf_material.materialName, []).append(o)
+        mat_by_name.setdefault(_mat_data(o).materialName, []).append(o)
     mesh_entries = [(o, *_derived_material(o)) for o in meshes]
     illegal = {n for n in mat_names if pc.name_problems(n)}
     illegal |= {m for _o, m, _how in mesh_entries if pc.name_problems(m)}
@@ -786,7 +802,7 @@ def _check_names_and_matching(materials, meshes, part, mesh_col=None, part_of=No
 
     # ── legality, both sides ──
     for obj in materials:
-        name = obj.re_mdf_material.materialName
+        name = _mat_data(obj).materialName
         problems = pc.name_problems(name)
         if problems:
             out.append(pr.finding(
@@ -952,7 +968,9 @@ def _check_outdated(materials, part, game_code):
             severity=pr.INFO, key='stale'))
         return out
     for obj in materials:
-        md = obj.re_mdf_material
+        md = _mat_data(obj)
+        if md is None or not hasattr(md, "mmtrPath"):
+            continue
         sample = mdf_layouts.sample_for(game_code, md.mmtrPath)
         if sample is None:
             continue

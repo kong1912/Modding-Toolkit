@@ -1,6 +1,8 @@
 import bpy
+import importlib
 import os
 import shutil
+import sys
 import traceback
 
 from .profile import PROFILE
@@ -299,35 +301,87 @@ def _make_sp_hair_filepath(natives_root, hair_id, ext):
 
 # ── 底层导出函数 ──────────────────────────────────────────────────
 
+_LAST_EXPORT_REPORTS = []
+
+
+def get_last_export_reports():
+    """Return a copy of the structured reports recorded by the most recent export calls."""
+    return list(_LAST_EXPORT_REPORTS)
+
+
+def clear_last_export_reports():
+    """Clear recorded export reports."""
+    _LAST_EXPORT_REPORTS.clear()
+
+
+def _find_mhw_editor_api():
+    """Locate MHW-Model-Editor-ShapeKeys programmatic api.py if installed."""
+    for name, mod in list(sys.modules.items()):
+        if name.endswith(".addons.MHW_Model_Editor.api") and hasattr(mod, "export_mod3"):
+            return mod
+    for pkg in ("MHW_Model_Editor-main", "MHW_Model_Editor", "mhw_model_editor_shapekeys"):
+        try:
+            mod = importlib.import_module(f"{pkg}.addons.MHW_Model_Editor.api")
+            if hasattr(mod, "export_mod3"):
+                return mod
+        except Exception:
+            continue
+    return None
+
+
+def _op_has_prop(op_callable, prop_name):
+    try:
+        return prop_name in op_callable.get_rna_type().properties
+    except Exception:
+        return False
+
+
 def _do_export_mod3(filepath, collection_name):
-    os.makedirs(os.path.dirname(filepath), exist_ok=True)
+    os.makedirs(os.path.dirname(filepath) or ".", exist_ok=True)
     col = bpy.data.collections.get(collection_name)
-    bpy.context.scene.mhw_mod3_toolpanel.exportMod3Collection = col
+    editor_api = _find_mhw_editor_api()
     # Shape-key mode and key filter of the batch export running, if any.
     with shapekey_export.filtered(collection_name):
+        kwargs = dict(MOD3_EXPORT_SETTINGS)
+        kwargs.update(shapekey_export.export_kwargs())
+        if editor_api is not None:
+            report = editor_api.export_mod3(filepath, col if col is not None else collection_name, **kwargs)
+            entry = {"type": "MOD3", "collection": collection_name, "filepath": filepath, "ok": bool(report.get("ok")), "report": report}
+            _LAST_EXPORT_REPORTS.append(entry)
+            if not report.get("ok"):
+                raise RuntimeError(report.get("exception") or f"MOD3 export failed: {report.get('errors')}")
+            return
+        bpy.context.scene.mhw_mod3_toolpanel.exportMod3Collection = col
+        if _op_has_prop(bpy.ops.mhw_mod3.export_mhw_mod3, "collection_name"):
+            kwargs["collection_name"] = collection_name
         checked(filepath, lambda: bpy.ops.mhw_mod3.export_mhw_mod3(
             filepath=filepath,
-            **MOD3_EXPORT_SETTINGS,
-            **shapekey_export.export_kwargs(),
+            **kwargs,
         ))
+        _LAST_EXPORT_REPORTS.append({"type": "MOD3", "collection": collection_name, "filepath": filepath, "ok": True})
+
 
 def _do_export_mrl3(filepath, collection_name):
-    os.makedirs(os.path.dirname(filepath), exist_ok=True)
+    os.makedirs(os.path.dirname(filepath) or ".", exist_ok=True)
     col = bpy.data.collections.get(collection_name)
     bpy.context.scene.mhw_mrl3_toolpanel.exportMrl3Collection = col
     matcap_editor.ensure()
-    checked(filepath, lambda: bpy.ops.mhw_mrl3.export_mhw_mrl3(
-        filepath=filepath,
-    ))
+    kwargs = {"filepath": filepath}
+    if _op_has_prop(bpy.ops.mhw_mrl3.export_mhw_mrl3, "collection_name"):
+        kwargs["collection_name"] = collection_name
+    checked(filepath, lambda: bpy.ops.mhw_mrl3.export_mhw_mrl3(**kwargs))
+    _LAST_EXPORT_REPORTS.append({"type": "MRL3", "collection": collection_name, "filepath": filepath, "ok": True})
+
 
 def _do_export_ctc(filepath, collection_name, export_ccl):
-    os.makedirs(os.path.dirname(filepath), exist_ok=True)
+    os.makedirs(os.path.dirname(filepath) or ".", exist_ok=True)
     col = bpy.data.collections.get(collection_name)
     bpy.context.scene.mhw_ctc_toolpanel.exportCTCCollection = col
-    checked(filepath, lambda: bpy.ops.mhw_ctc.export_mhw_ctc(
-        filepath=filepath,
-        exportCCL=export_ccl,
-    ))
+    kwargs = {"filepath": filepath, "exportCCL": export_ccl}
+    if _op_has_prop(bpy.ops.mhw_ctc.export_mhw_ctc, "collection_name"):
+        kwargs["collection_name"] = collection_name
+    checked(filepath, lambda: bpy.ops.mhw_ctc.export_mhw_ctc(**kwargs))
+    _LAST_EXPORT_REPORTS.append({"type": "CTC", "collection": collection_name, "filepath": filepath, "ok": True, "export_ccl": bool(export_ccl)})
 
 
 _EXPORT_FUNCS = {
@@ -901,6 +955,7 @@ class MHWI_OT_BatchExport(bpy.types.Operator):
             return self._execute(context)
 
     def _execute(self, context):
+        clear_last_export_reports()
         scene    = context.scene
         settings = scene.mhw_suite_settings
 
